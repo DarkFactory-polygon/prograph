@@ -1,0 +1,55 @@
+# OneDev port of .github/workflows/ci.yml.
+# Job name stays `test`: the merge gate requires a check with exactly this name.
+#
+# Not ported, still GitHub-only: governance.yml, which calls a reusable
+# workflow of another repository on GitHub.
+version: 53
+jobs:
+- name: test
+  steps:
+  - !CheckoutStep
+    name: checkout
+    cloneCredential: !DefaultCredential {}
+    withLfs: false
+    withSubmodules: false
+    condition: SUCCESSFUL
+  - !CommandStep
+    name: pytest, ruff, clippy
+    runInContainer: true
+    image: ghcr.io/astral-sh/uv:trixie-slim
+    interpreter: !PosixInterpreter
+      shell: sh
+      commands: |
+        set -e
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends \
+          git ca-certificates gcc libc6-dev rustup >/dev/null
+        # Not as root, as on GitHub.
+        useradd --create-home ci
+        cp -a . /home/ci/repo
+        chown -R ci: /home/ci/repo
+        cd /home/ci/repo
+        cat > /tmp/checks.sh <<'EOF'
+        set -e
+        uv python install 3.12
+        export UV_PYTHON=3.12
+        # The first call installs the toolchain that rust-toolchain.toml names.
+        cargo --version
+        uv sync --frozen
+        uv run --frozen pytest -q
+        uv run --frozen ruff check .
+        uv run --frozen cargo clippy --locked --workspace --all-targets -- -D warnings
+        EOF
+        setpriv --reuid=ci --regid=ci --init-groups env HOME=/home/ci sh /tmp/checks.sh
+    useTTY: false
+    runAs: '0:0'
+    condition: SUCCESSFUL
+  triggers:
+  - !BranchUpdateTrigger
+    branches: master
+    userMatch: anyone
+  - !PullRequestUpdateTrigger {}
+  retryCondition: never
+  maxRetries: 3
+  retryDelay: 30
+  timeout: 1800
