@@ -20,6 +20,21 @@ struct CargoToml {
     dev_dependencies: std::collections::BTreeMap<String, CargoDep>,
     #[serde(default, rename = "build-dependencies")]
     build_dependencies: std::collections::BTreeMap<String, CargoDep>,
+    /// `[target.'cfg(unix)'.dependencies]`, `[target.x86_64-pc-windows-gnu.dev-dependencies]`, …
+    /// Keyed by the target spec; BTreeMap keeps the order independent of the run.
+    #[serde(default)]
+    target: std::collections::BTreeMap<String, CargoTarget>,
+}
+
+/// The dependency tables of one `[target.<spec>]` entry.
+#[derive(Debug, Deserialize)]
+struct CargoTarget {
+    #[serde(default)]
+    dependencies: std::collections::BTreeMap<String, CargoDep>,
+    #[serde(default, rename = "dev-dependencies")]
+    dev_dependencies: std::collections::BTreeMap<String, CargoDep>,
+    #[serde(default, rename = "build-dependencies")]
+    build_dependencies: std::collections::BTreeMap<String, CargoDep>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,25 +192,32 @@ pub fn parse(project_root: &Path) -> Result<ParserOutput> {
     };
     let declared_version = package.version_str();
 
-    // Flatten all three dep tables. BTreeMap iteration is sorted-by-key, giving stable order.
+    // Flatten the three top-level dep tables, then the three tables of every
+    // `[target.<spec>]` (targets in key order). BTreeMap iteration is sorted by
+    // key, giving a stable order. A crate may be listed in more than one table
+    // (e.g. at the top and for a target, or for two targets); keep only its
+    // first entry so the graph gets one edge per pair of projects.
+    let mut sections = vec![
+        &root.dependencies,
+        &root.dev_dependencies,
+        &root.build_dependencies,
+    ];
+    for target in root.target.values() {
+        sections.push(&target.dependencies);
+        sections.push(&target.dev_dependencies);
+        sections.push(&target.build_dependencies);
+    }
     let mut declared_deps: Vec<DepRequirement> = Vec::new();
-    for (name, dep) in &root.dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: dep.version_req(),
-        });
-    }
-    for (name, dep) in &root.dev_dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: dep.version_req(),
-        });
-    }
-    for (name, dep) in &root.build_dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: dep.version_req(),
-        });
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for section in sections {
+        for (name, dep) in section {
+            if seen.insert(name.as_str()) {
+                declared_deps.push(DepRequirement {
+                    name: name.clone(),
+                    version_req: dep.version_req(),
+                });
+            }
+        }
     }
 
     let (mcp_decls, mcp_uses, mut all_warnings) = scan_rust_source(project_root);
@@ -767,6 +789,124 @@ build-helper = "3"
         assert!(names.contains("runtime"));
         assert!(names.contains("test-lib"));
         assert!(names.contains("build-helper"));
+    }
+
+    #[test]
+    fn includes_all_three_tables_of_a_cfg_target() {
+        let dir = write_cargo_toml(
+            r#"
+[package]
+name = "x"
+
+[target.'cfg(unix)'.dependencies]
+nix = "0.27"
+
+[target.'cfg(unix)'.dev-dependencies]
+unix-test = { version = "2" }
+
+[target.'cfg(unix)'.build-dependencies]
+unix-build = "3"
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let deps: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| (d.name.as_str(), d.version_req.as_deref()))
+            .collect();
+        assert_eq!(
+            deps,
+            vec![
+                ("nix", Some("0.27")),
+                ("unix-test", Some("2")),
+                ("unix-build", Some("3")),
+            ]
+        );
+    }
+
+    #[test]
+    fn includes_all_three_tables_of_a_triple_target() {
+        let dir = write_cargo_toml(
+            r#"
+[package]
+name = "x"
+
+[target.x86_64-pc-windows-gnu.dependencies]
+winapi = "0.3"
+
+[target.x86_64-pc-windows-gnu.dev-dependencies]
+win-test = "2"
+
+[target.x86_64-pc-windows-gnu.build-dependencies]
+win-build = { workspace = true }
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let deps: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| (d.name.as_str(), d.version_req.as_deref()))
+            .collect();
+        assert_eq!(
+            deps,
+            vec![
+                ("winapi", Some("0.3")),
+                ("win-test", Some("2")),
+                ("win-build", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn target_deps_follow_top_level_in_stable_order_without_duplicates() {
+        let dir = write_cargo_toml(
+            r#"
+[package]
+name = "x"
+
+[target.'cfg(windows)'.dependencies]
+shared = "0.1"
+win-only = "1"
+
+[dependencies]
+shared = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+shared = "0.1"
+unix-only = "1"
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let names: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        // Top level first, then targets sorted by spec; `shared` only once.
+        assert_eq!(names, vec!["shared", "unix-only", "win-only"]);
+    }
+
+    #[test]
+    fn crate_listed_for_two_targets_appears_once() {
+        let dir = write_cargo_toml(
+            r#"
+[package]
+name = "x"
+
+[target.'cfg(unix)'.dependencies]
+c = "0.1"
+
+[target.x86_64-pc-windows-gnu.dev-dependencies]
+c = "0.1"
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let names: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["c"]);
     }
 
     #[test]

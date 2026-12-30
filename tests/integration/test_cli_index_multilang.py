@@ -113,6 +113,46 @@ def test_js_optional_dependency_gives_one_edge(tmp_path: Path, b_deps: dict):
     assert _edges(monorepo) == [("b", "a", "a")]
 
 
+@pytest.mark.parametrize(
+    ("e_deps", "expected"),
+    [
+        ("[target.'cfg(unix)'.dependencies]\nc = \"0.1\"\n", [("e", "c", "c")]),
+        ('[target.x86_64-unknown-linux-gnu.build-dependencies]\nc = "0.1"\n', [("e", "c", "c")]),
+        (
+            "[target.'cfg(unix)'.dependencies]\nc = \"0.1\"\n\n"
+            "[target.'cfg(windows)'.dev-dependencies]\nc = \"0.1\"\n",
+            [("e", "c", "c")],
+        ),
+        # `d` is declared only for the target, so this case fails without
+        # target support even though `c` is also given at the top level.
+        (
+            '[dependencies]\nc = "0.1"\n\n'
+            '[target.\'cfg(unix)\'.dependencies]\nc = "0.1"\nd = "0.1"\n',
+            [("e", "c", "c"), ("e", "d", "d")],
+        ),
+    ],
+    ids=["cfg-target", "triple-target", "two-targets", "top-level-and-target"],
+)
+def test_rust_target_dependency_gives_one_edge(
+    tmp_path: Path, e_deps: str, expected: list[tuple[str, str, str]]
+):
+    monorepo = tmp_path / "monorepo"
+    for name in ("c", "d", "e"):
+        (monorepo / name).mkdir(parents=True)
+    for name in ("c", "d"):
+        (monorepo / name / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+        )
+    (monorepo / "e" / "Cargo.toml").write_text(
+        f'[package]\nname = "e"\nversion = "0.1.0"\n\n{e_deps}'
+    )
+
+    runner.invoke(app, ["init", "--monorepo", str(monorepo)])
+    _run(["index", "--monorepo", str(monorepo)])
+
+    assert _edges(monorepo) == expected
+
+
 def test_multilang_dependency_groups_edge(fresh_multilang_fixture: Path):
     runner.invoke(app, ["init", "--monorepo", str(fresh_multilang_fixture)])
     _run(["index", "--monorepo", str(fresh_multilang_fixture)])
