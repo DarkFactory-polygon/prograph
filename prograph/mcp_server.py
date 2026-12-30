@@ -21,6 +21,7 @@ from mcp.types import (
 
 from prograph import _core
 from prograph.models import (
+    DRIFT_KINDS,
     ChangeEvent,
     EdgeEvidenceRow,
     EdgeRow,
@@ -187,7 +188,7 @@ async def _dispatch(name: str, args: dict, db_path: str) -> object:
         if kind is not None:
             if not isinstance(kind, str):
                 return {"error": "'kind' must be a string when present"}
-            if kind not in ("missing", "extra", "stale_todo", "stale_declaration"):
+            if kind not in DRIFT_KINDS:
                 return {"error": f"invalid kind: {kind}"}
 
         from prograph.models import DriftFinding
@@ -398,8 +399,9 @@ def _tool_definitions() -> list[Tool]:
             description=(
                 "Find drift findings — discrepancies between declared intent "
                 "(README/TODO/specs) and detected reality. Filter by project_name "
-                "and/or kind ('missing' / 'extra' / 'stale_todo' / "
-                "'stale_declaration'). Returns DriftFinding records with "
+                "and/or kind ("
+                + " / ".join(f"'{k}'" for k in DRIFT_KINDS)
+                + "). Returns DriftFinding records with "
                 "entity_name, source_path:line, confidence."
             ),
             input_schema={
@@ -408,7 +410,7 @@ def _tool_definitions() -> list[Tool]:
                     "project_name": {"type": "string"},
                     "kind": {
                         "type": "string",
-                        "enum": ["missing", "extra", "stale_todo", "stale_declaration"],
+                        "enum": list(DRIFT_KINDS),
                     },
                 },
             },
