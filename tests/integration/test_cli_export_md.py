@@ -21,6 +21,32 @@ def _setup(root: Path) -> None:
     )
 
 
+def test_export_md_survives_non_utf8_readme(tmp_path: Path):
+    """DFY-71: a latin-1 README (here on a workspace root, so both the intro
+    and the README body are read) must not stop the export: the command
+    exits 0 and the project still gets its page, without an intro."""
+    _setup(tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text("[project]\nname='ws'\n")
+    (ws / "README.md").write_bytes("# ws\n\nLe café du coin.\n".encode("latin-1"))
+    (ws / "member").mkdir()
+    (ws / "member" / "pyproject.toml").write_text("[project]\nname='member'\n")
+
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    runner.invoke(app, ["index", "--monorepo", str(tmp_path)])
+    result = runner.invoke(app, ["export-md", "--monorepo", str(tmp_path)])
+    assert result.exit_code == 0, result.stdout
+
+    paths = PrographPaths(monorepo_root=tmp_path)
+    pages = {p.name: p for p in paths.projects_md_dir.rglob("*.md")}
+    assert "ws.md" in pages
+    ws_md = pages["ws.md"].read_text(encoding="utf-8")
+    assert "# ws" in ws_md
+    assert "café" not in ws_md
+    assert (paths.projects_md_dir / "alpha.md").is_file()
+
+
 def test_index_with_export_md_writes_files(tmp_path: Path):
     _setup(tmp_path)
     runner.invoke(app, ["init", "--monorepo", str(tmp_path)])

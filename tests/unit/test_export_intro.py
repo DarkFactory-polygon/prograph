@@ -2,7 +2,26 @@
 
 from pathlib import Path
 
-from prograph.export.intro import extract_intro
+from prograph.export.intro import extract_intro, extract_readme_body
+
+_LATIN1_README = "# Café\n\nUn café pour tous.\n".encode("latin-1")
+
+
+def test_intro_skips_non_utf8_readme_and_uses_claude(tmp_path: Path):
+    """DFY-71: a README that is not UTF-8 is skipped like an unreadable file."""
+    (tmp_path / "README.md").write_bytes(_LATIN1_README)
+    (tmp_path / "CLAUDE.md").write_text("# X\n\nClaude says hi.\n", encoding="utf-8")
+    assert extract_intro(tmp_path) == "Claude says hi."
+
+
+def test_intro_returns_none_for_only_non_utf8_readme(tmp_path: Path):
+    (tmp_path / "README.md").write_bytes(_LATIN1_README)
+    assert extract_intro(tmp_path) is None
+
+
+def test_readme_body_returns_none_for_non_utf8_readme(tmp_path: Path):
+    (tmp_path / "README.md").write_bytes(_LATIN1_README)
+    assert extract_readme_body(tmp_path) is None
 
 
 def test_intro_from_readme(tmp_path: Path):
