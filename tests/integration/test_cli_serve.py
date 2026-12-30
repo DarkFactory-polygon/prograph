@@ -118,6 +118,58 @@ def test_contract_endpoints(client: TestClient):
     assert "owners" in r.json()
 
 
+def test_contract_by_slug_with_declared_id(client: TestClient):
+    r = client.get("/api/contracts/by-slug/obs-v1")
+    assert r.status_code == 200
+    payload = r.json()
+    assert payload["slug"] == "obs-v1"
+    assert payload["declared_id"] == "obs-v1"
+
+
+def test_contract_by_slug_unknown_404(client: TestClient):
+    r = client.get("/api/contracts/by-slug/hash-000000000000")
+    assert r.status_code == 404
+
+
+def test_contract_by_slug_distinguishes_contracts_without_id(tmp_path: Path):
+    root = tmp_path / "mono"
+    for name, prop in (("one", "alpha"), ("two", "beta")):
+        proj = root / name
+        (proj / name).mkdir(parents=True)
+        (proj / name / "__init__.py").write_text("")
+        (proj / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\ndependencies = []\n'
+        )
+        (proj / "schemas").mkdir()
+        (proj / "schemas" / f"{name}.json").write_text(
+            '{"$schema": "https://json-schema.org/draft/2020-12/schema", '
+            f'"type": "object", "properties": {{"{prop}": {{"type": "string"}}}}}}'
+        )
+    assert cli_runner.invoke(cli_app, ["init", "--monorepo", str(root)]).exit_code == 0
+    assert cli_runner.invoke(cli_app, ["index", "--monorepo", str(root)]).exit_code == 0
+    client = TestClient(build_app(root))
+
+    graph = client.get("/api/graph").json()
+    slugs = [
+        n["id"].removeprefix("c:")
+        for n in graph["nodes"]
+        if n["node_kind"] == "contract" and n["id"].startswith("c:hash-")
+    ]
+    assert len(slugs) == 2
+    seen_paths = set()
+    for slug in slugs:
+        r = client.get(f"/api/contracts/by-slug/{slug}")
+        assert r.status_code == 200
+        payload = r.json()
+        assert payload["slug"] == slug
+        assert payload["declared_id"] is None
+        paths = {o["rel_path"] for o in payload["owners"]}
+        assert len(paths) == 1
+        seen_paths |= paths
+    assert seen_paths == {"schemas/one.json", "schemas/two.json"}
+
+
 def test_static_html_serves(client: TestClient):
     r = client.get("/")
     assert r.status_code == 200

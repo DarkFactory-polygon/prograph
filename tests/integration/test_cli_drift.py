@@ -72,3 +72,47 @@ def test_drift_kind_stale_declaration_accepted(tmp_path: Path) -> None:
 
     text = runner.invoke(app, ["drift", "--monorepo", str(tmp_path)])
     assert "stale_declaration" in text.stdout.lower() or "stale declaration" in text.stdout.lower()
+
+
+@pytest.mark.parametrize("kind", ["missing", "extra", "stale_todo", "stale_declaration"])
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_drift_each_valid_kind_accepted(indexed_mcp: Path, kind: str, json_flag: list[str]) -> None:
+    res = runner.invoke(app, ["drift", "--monorepo", str(indexed_mcp), "--kind", kind, *json_flag])
+    assert res.exit_code == 0, res.stdout + res.stderr
+    assert res.stderr == ""
+    if json_flag:
+        assert isinstance(json.loads(res.stdout), list)
+
+
+def _assert_invalid_kind_message(stderr: str) -> None:
+    assert "mising" in stderr
+    for valid in ("missing", "extra", "stale_todo", "stale_declaration"):
+        assert valid in stderr
+
+
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_drift_unknown_kind_rejected(indexed_mcp: Path, json_flag: list[str]) -> None:
+    """DFY-62: a typo in --kind is an error, not an empty result."""
+    res = runner.invoke(
+        app, ["drift", "--monorepo", str(indexed_mcp), "--kind", "mising", *json_flag]
+    )
+    assert res.exit_code == 1
+    assert res.stdout == ""
+    assert "No drift findings" not in res.stdout + res.stderr
+    _assert_invalid_kind_message(res.stderr)
+
+
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_drift_unknown_kind_checked_before_db(tmp_path: Path, json_flag: list[str]) -> None:
+    """The --kind check runs before the database is looked at."""
+    res = runner.invoke(app, ["drift", "--monorepo", str(tmp_path), "--kind", "mising", *json_flag])
+    assert res.exit_code == 1
+    assert res.stdout == ""
+    _assert_invalid_kind_message(res.stderr)
+    assert "graph.db" not in res.stderr
+
+
+def test_drift_unknown_kind_markup_is_shown_verbatim(tmp_path: Path) -> None:
+    res = runner.invoke(app, ["drift", "--monorepo", str(tmp_path), "--kind", "[bold]x"])
+    assert res.exit_code == 1
+    assert "[bold]x" in res.stderr

@@ -59,17 +59,18 @@ def _write_page(out_path: Path, content: str) -> None:
     out_path.write_text(content, encoding="utf-8")
 
 
-def _cleanup_stale_project_mds(projects_dir: Path, valid_paths: set[Path]) -> None:
-    """Delete any prograph-generated MD under `projects_dir` that isn't in
-    `valid_paths`. Removes flat *.md files from previous layouts, empty
-    subdirs, and any MDs whose corresponding project no longer exists.
+def _cleanup_stale_mds(md_dir: Path, valid_paths: set[Path]) -> None:
+    """Delete any prograph-generated MD under `md_dir` that isn't in
+    `valid_paths`. Runs on `projects/` and on `contracts/`: removes flat *.md
+    files from previous layouts, empty subdirs, and any MDs whose project or
+    contract no longer exists.
 
     Safety: only deletes files whose first line is the `<!-- prograph:generated -->`
     marker — never touches files a user wrote by hand. Membership is checked by
     file identity (dev, inode), not path string, so a name that merely aliases a
     freshly written page (case-insensitive FS) is never deleted.
     """
-    if not projects_dir.is_dir():
+    if not md_dir.is_dir():
         return
     valid_ids: set[tuple[int, int]] = set()
     for p in valid_paths:
@@ -78,7 +79,7 @@ def _cleanup_stale_project_mds(projects_dir: Path, valid_paths: set[Path]) -> No
         except OSError:
             continue
         valid_ids.add((st.st_dev, st.st_ino))
-    for md in projects_dir.rglob("*.md"):
+    for md in md_dir.rglob("*.md"):
         try:
             st = md.stat()
         except OSError:
@@ -89,10 +90,12 @@ def _cleanup_stale_project_mds(projects_dir: Path, valid_paths: set[Path]) -> No
             first = md.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
         except OSError:
             continue
-        if first and "<!-- prograph:generated -->" in first[0]:
+        # The first line must be the marker exactly as the renderer writes it: a
+        # hand-written page that quotes it in a heading or as indented code stays.
+        if first == ["<!-- prograph:generated -->"]:
             md.unlink()
     # Remove empty subdirs.
-    for sub in sorted(projects_dir.glob("*"), reverse=True):
+    for sub in sorted(md_dir.glob("*"), reverse=True):
         if sub.is_dir() and not any(sub.iterdir()):
             sub.rmdir()
 
@@ -194,8 +197,9 @@ def export_snapshot(monorepo_root: Path, export_root: Path | None = None) -> Exp
         written.add(out_path)
         n_projects += 1
 
-    _cleanup_stale_project_mds(paths.projects_md_dir, written)
+    _cleanup_stale_mds(paths.projects_md_dir, written)
 
+    written_contracts: set[Path] = set()
     n_contracts = 0
     for cid in contract_ids:
         raw = _core.describe_contract(str(db_path), cid)
@@ -203,8 +207,12 @@ def export_snapshot(monorepo_root: Path, export_root: Path | None = None) -> Exp
             continue
         desc = ContractDescription.from_core(raw)
         md = render_contract(desc)
-        (paths.contracts_md_dir / f"{desc.slug}.md").write_text(md, encoding="utf-8")
+        out_path = paths.contracts_md_dir / f"{desc.slug}.md"
+        _write_page(out_path, md)
+        written_contracts.add(out_path)
         n_contracts += 1
+
+    _cleanup_stale_mds(paths.contracts_md_dir, written_contracts)
 
     md_index = render_index(overview, parent_map=parent_map)
     paths.index_md_path.write_text(md_index, encoding="utf-8")

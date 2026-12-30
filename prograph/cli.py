@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json as _json
+import re
 import sys
 from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from prograph import __version__, _core, core_version
@@ -17,7 +19,7 @@ from prograph.config import (
     read_export_root,
     read_tracked_projects,
 )
-from prograph.models import IndexSummary, ProjectCandidate, SnapshotInfo
+from prograph.models import DRIFT_KINDS, IndexSummary, ProjectCandidate, SnapshotInfo
 from prograph.paths import PrographPaths
 
 console = Console()
@@ -136,6 +138,16 @@ def _read_tracked_or_exit(paths: PrographPaths) -> list[str] | None:
     except TrackedConfigError as exc:
         err_console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
+
+
+# Text of `PrographError::Lock` in prograph-core/src/errors.rs. Other errors
+# name paths, which may contain "lock" (`/tmp/blocks/...`), so only this exact
+# shape means another index holds the lock.
+_INDEX_LOCK_ERROR = re.compile(r"index lock at .+ is held by another process", re.DOTALL)
+
+
+def _is_index_lock_error(exc: Exception) -> bool:
+    return isinstance(exc, RuntimeError) and _INDEX_LOCK_ERROR.fullmatch(str(exc)) is not None
 
 
 def _compute_audit(root: Path, tracked: list[str]) -> dict[str, object]:
@@ -269,11 +281,12 @@ def index(
     try:
         raw = _core.index_monorepo(str(root), str(paths.db_path), tracked)
     except Exception as exc:  # PrographError surfaces as PyRuntimeError / PyIOError / PyValueError
-        message = str(exc).lower()
-        if "lock" in message:
-            err_console.print(f"[red]error:[/red] another prograph index is running ({exc})")
+        if _is_index_lock_error(exc):
+            err_console.print(
+                f"[red]error:[/red] another prograph index is running ({escape(str(exc))})"
+            )
         else:
-            err_console.print(f"[red]error:[/red] {exc}")
+            err_console.print(f"[red]error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     summary = IndexSummary.from_core(raw)
@@ -480,7 +493,7 @@ def drift(
     kind: str = typer.Option(
         None,
         "--kind",
-        help="Filter: missing | extra | stale_todo | stale_declaration",
+        help="Filter: " + " | ".join(DRIFT_KINDS),
     ),
     json_out: bool = typer.Option(
         False,
@@ -490,6 +503,14 @@ def drift(
 ) -> None:
     """Print drift findings from the latest snapshot."""
     from prograph.models import DriftFinding
+
+    if kind is not None and kind not in DRIFT_KINDS:
+        err_console.print(
+            f"[red]error:[/red] invalid --kind '{escape(kind)}'; "
+            f"expected one of: {', '.join(DRIFT_KINDS)}",
+            highlight=False,
+        )
+        raise typer.Exit(code=1)
 
     paths = PrographPaths(monorepo_root=_resolve_monorepo(monorepo))
     if not paths.db_path.exists():
@@ -520,7 +541,7 @@ def drift(
         by_kind: dict[str, list[DriftFinding]] = defaultdict(list)
         for f in by_project[project]:
             by_kind[f.kind].append(f)
-        for k in ("missing", "extra", "stale_todo", "stale_declaration"):
+        for k in DRIFT_KINDS:
             if not by_kind.get(k):
                 continue
             console.print(f"  [{k}]", markup=False)

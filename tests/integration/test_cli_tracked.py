@@ -136,6 +136,28 @@ def test_status_malformed_tracked_toml_exits_1(tmp_path: Path) -> None:
     assert result.exit_code == 1
 
 
+def test_status_non_utf8_tracked_toml_exits_1(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    _setup(tmp_path)
+    paths = _init_with_allowlist(tmp_path, "")
+    paths.tracked_path.write_bytes(b'projects = ["caf\xe9"]\n')
+    result = runner.invoke(app, ["status", "--monorepo", str(tmp_path)])
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, UnicodeDecodeError)
+    assert "Traceback" not in result.output
+    assert str(paths.tracked_path) in (result.stdout + result.stderr)
+
+
+def test_index_non_utf8_config_toml_falls_back(tmp_path: Path) -> None:
+    _setup(tmp_path)
+    paths = _init_with_allowlist(tmp_path, "projects = []\n")
+    config = paths.config_path
+    config.write_bytes(config.read_bytes() + b"\n# caf\xe9\n")
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert _json.loads(result.stdout)["n_projects"] == 4
+
+
 def test_serve_malformed_tracked_toml_exits_1(tmp_path: Path) -> None:
     _setup(tmp_path)
     _init_with_allowlist(tmp_path, "projects = [broken\n")

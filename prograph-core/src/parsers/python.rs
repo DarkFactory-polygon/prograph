@@ -13,8 +13,11 @@ use crate::facts::{DepRequirement, Manifest, McpClientUse, McpToolDecl, ParseWar
 #[derive(Debug, Deserialize)]
 struct PyprojectRoot {
     project: Option<PyprojectProject>,
+    /// PEP 735 groups. An entry is either a requirement string or a table such
+    /// as `{include-group = "test"}`; only the strings are read, since an
+    /// included group is itself read under its own name.
     #[serde(rename = "dependency-groups", default)]
-    dependency_groups: std::collections::BTreeMap<String, Vec<String>>,
+    dependency_groups: std::collections::BTreeMap<String, Vec<toml::Value>>,
     #[serde(default)]
     tool: Option<PyprojectTool>,
 }
@@ -186,7 +189,7 @@ pub fn parse(project_root: &Path) -> Result<ParserOutput> {
         }
     }
     for deps in root.dependency_groups.values() {
-        for raw in deps {
+        for raw in deps.iter().filter_map(toml::Value::as_str) {
             declared_deps.push(parse_pep508(raw));
         }
     }
@@ -836,6 +839,54 @@ docs = ["sphinx"]
             names,
             ["spec-runner", "pytest", "sphinx"].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn dependency_groups_skip_include_group_entries() {
+        let dir = write_pyproject(
+            r#"
+[project]
+name = "app"
+version = "0.1"
+
+[dependency-groups]
+test = ["lib"]
+dev = ["ruff", {include-group = "test"}]
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        assert_eq!(manifest.declared_name, "app");
+        let names: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["ruff", "lib"]);
+    }
+
+    #[test]
+    fn dependency_groups_keep_order_without_include_group() {
+        let dir = write_pyproject(
+            r#"
+[project]
+name = "consumer"
+dependencies = ["core"]
+
+[project.optional-dependencies]
+cli = ["typer"]
+
+[dependency-groups]
+docs = ["sphinx", "furo"]
+dev = ["pytest>=8", "ruff"]
+"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let names: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, ["core", "typer", "pytest", "ruff", "sphinx", "furo"]);
     }
 
     #[test]

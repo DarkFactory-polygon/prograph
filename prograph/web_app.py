@@ -201,34 +201,31 @@ def build_app(monorepo_root: Path) -> FastAPI:
         if not matched:
             raise HTTPException(status_code=404, detail=f"contract slug not found: {slug}")
 
-        # Resolve contract slug → DB id via small direct sqlite3 lookup.
+        # Resolve contract slug → DB id: several rows may share a declared id
+        # (or have none at all), so pick the one whose own slug matches.
         target = matched[0]
         conn = sqlite3.connect(app.state.db_path)
         try:
-            row = conn.execute(
+            rows = conn.execute(
                 """
                 SELECT id FROM contracts
                 WHERE COALESCE(declared_id, '') = COALESCE(?, '')
                   AND last_seen = (SELECT MAX(id) FROM snapshots)
-                LIMIT 1
+                ORDER BY id
                 """,
                 (target.declared_id,),
-            ).fetchone()
+            ).fetchall()
         finally:
             conn.close()
-        if not row:
-            raise HTTPException(
-                status_code=404,
-                detail=f"contract row not found for slug {slug}",
-            )
 
-        raw = _core.describe_contract(app.state.db_path, row[0])
-        if raw is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"contract_id {row[0]} not in latest snapshot",
-            )
-        return ContractDescription.from_core(raw).model_dump(mode="json")
+        for (contract_id,) in rows:
+            raw = _core.describe_contract(app.state.db_path, contract_id)
+            if raw is not None and raw.slug == slug:
+                return ContractDescription.from_core(raw).model_dump(mode="json")
+        raise HTTPException(
+            status_code=404,
+            detail=f"contract row not found for slug {slug}",
+        )
 
     @app.get("/api/edges/{edge_id}")
     async def edge_by_id(edge_id: int) -> dict:

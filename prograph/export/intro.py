@@ -25,7 +25,7 @@ def extract_intro(project_root: Path) -> str | None:
             continue
         try:
             raw = path.read_text(encoding="utf-8")[:4096]
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
 
         intro = _extract_from_text(raw)
@@ -77,14 +77,15 @@ def extract_readme_body(project_root: Path) -> str | None:
     workspace-root project cards so the Obsidian view of "atp-platform" shows
     the actual README, not just a one-line blockquote.
 
-    Returns None if no README.md, or the file is empty after the title.
+    Returns None if no README.md, the file cannot be read or is not UTF-8, or
+    the file is empty after the title.
     """
     readme = project_root / "README.md"
     if not readme.is_file():
         return None
     try:
         raw = readme.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
     lines = raw.splitlines()

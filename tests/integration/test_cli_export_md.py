@@ -21,6 +21,32 @@ def _setup(root: Path) -> None:
     )
 
 
+def test_export_md_survives_non_utf8_readme(tmp_path: Path):
+    """DFY-71: a latin-1 README (here on a workspace root, so both the intro
+    and the README body are read) must not stop the export: the command
+    exits 0 and the project still gets its page, without an intro."""
+    _setup(tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text("[project]\nname='ws'\n")
+    (ws / "README.md").write_bytes("# ws\n\nLe café du coin.\n".encode("latin-1"))
+    (ws / "member").mkdir()
+    (ws / "member" / "pyproject.toml").write_text("[project]\nname='member'\n")
+
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    runner.invoke(app, ["index", "--monorepo", str(tmp_path)])
+    result = runner.invoke(app, ["export-md", "--monorepo", str(tmp_path)])
+    assert result.exit_code == 0, result.stdout
+
+    paths = PrographPaths(monorepo_root=tmp_path)
+    pages = {p.name: p for p in paths.projects_md_dir.rglob("*.md")}
+    assert "ws.md" in pages
+    ws_md = pages["ws.md"].read_text(encoding="utf-8")
+    assert "# ws" in ws_md
+    assert "café" not in ws_md
+    assert (paths.projects_md_dir / "alpha.md").is_file()
+
+
 def test_index_with_export_md_writes_files(tmp_path: Path):
     _setup(tmp_path)
     runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
@@ -220,3 +246,89 @@ def test_reindex_md_stable_modulo_timestamps(tmp_path: Path):
     assert normalize(first) == normalize(second), (
         "MD bytes must be stable across reindexes of identical source"
     )
+
+
+def _setup_contracts(root: Path) -> None:
+    (root / "shared").mkdir()
+    (root / "shared" / "pyproject.toml").write_text("[project]\nname='shared'\n")
+    schemas = root / "shared" / "schemas"
+    schemas.mkdir()
+    for cid in ("keep-v1", "gone-v1"):
+        schema = {"$id": cid, "type": "object", "properties": {"ts": {"type": "string"}}}
+        (schemas / f"{cid}.json").write_text(json.dumps(schema))
+
+
+def test_export_md_removes_page_of_deleted_contract(tmp_path: Path):
+    """DFY-69: a contract file deleted from the monorepo must lose its page in
+    `contracts/` on the next export, while the pages of other contracts stay."""
+    _setup_contracts(tmp_path)
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+
+    paths = PrographPaths(monorepo_root=tmp_path)
+    assert (paths.contracts_md_dir / "keep-v1.md").is_file()
+    assert (paths.contracts_md_dir / "gone-v1.md").is_file()
+
+    (tmp_path / "shared" / "schemas" / "gone-v1.json").unlink()
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+
+    assert not (paths.contracts_md_dir / "gone-v1.md").exists()
+    assert (paths.contracts_md_dir / "keep-v1.md").is_file()
+    assert (paths.projects_md_dir / "shared.md").is_file()
+
+
+def test_export_md_keeps_hand_written_file_in_contracts(tmp_path: Path):
+    """The stale cleanup of `contracts/` only deletes pages that carry the
+    generated marker — a file written by hand survives."""
+    _setup_contracts(tmp_path)
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+
+    paths = PrographPaths(monorepo_root=tmp_path)
+    notes = paths.contracts_md_dir / "notes.md"
+    notes.write_text("# notes\n\nwritten-by-hand\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+    assert notes.is_file()
+    assert "written-by-hand" in notes.read_text(encoding="utf-8")
+    assert (paths.contracts_md_dir / "keep-v1.md").is_file()
+
+
+def test_export_md_keeps_hand_written_file_quoting_marker_in_contracts(tmp_path: Path):
+    """A hand-written file whose first line only quotes the generated marker is
+    not a generated page: the cleanup of `contracts/` must keep it."""
+    _setup_contracts(tmp_path)
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+
+    paths = PrographPaths(monorepo_root=tmp_path)
+    notes = paths.contracts_md_dir / "notes.md"
+    notes.write_text(
+        "# Example of the marker `<!-- prograph:generated -->`\n\nwritten-by-hand\n",
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+    assert notes.is_file()
+    assert "written-by-hand" in notes.read_text(encoding="utf-8")
+
+
+def test_export_md_keeps_hand_written_file_with_indented_marker(tmp_path: Path):
+    """Four spaces before the marker make it a Markdown code block, so the page
+    is written by hand: the cleanup must keep it."""
+    _setup_contracts(tmp_path)
+    runner.invoke(app, ["init", "--monorepo", str(tmp_path)])
+    paths = PrographPaths(monorepo_root=tmp_path)
+    notes = paths.contracts_md_dir / "notes.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("    <!-- prograph:generated -->\n\nwritten-by-hand\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["index", "--monorepo", str(tmp_path), "--export-md"])
+    assert result.exit_code == 0, result.stdout
+    assert notes.is_file()

@@ -388,13 +388,20 @@ class SymbolRefRow(BaseModel):
         )
 
 
+DRIFT_KINDS: tuple[str, ...] = ("missing", "extra", "stale_todo", "stale_declaration")
+"""The valid values of `DriftFinding.kind`, in display order.
+
+The single list behind `prograph drift --kind` and the MCP tool `find_drifts`.
+"""
+
+
 class DriftFinding(BaseModel):
     """M11: one drift finding (declared-vs-actual discrepancy)."""
 
     model_config = ConfigDict(frozen=True)
 
     project_name: str
-    kind: str  # "missing" | "extra" | "stale_todo" | "stale_declaration"
+    kind: str  # one of DRIFT_KINDS
     entity_kind: str  # "public_symbol" | "mcp_tool" | "contract" | "todo" | "declared_path"
     entity_name: str
     source_path: str
