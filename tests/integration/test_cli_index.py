@@ -66,6 +66,23 @@ def test_index_fails_when_another_holds_lock(tmp_path: Path):
         f.close()
 
 
+def test_index_parse_error_under_lock_path_is_not_reported_as_running(tmp_path: Path):
+    # The monorepo path contains "lock": only the core's lock error may be
+    # reported as a running index, not every error whose text mentions a path.
+    root = tmp_path / "blocks"
+    root.mkdir()
+    _setup(root)
+    runner.invoke(app, ["init", "--monorepo", str(root)])
+    (root / "sdk" / "pyproject.toml").write_text("[project\nname = \n")
+
+    result = runner.invoke(app, ["index", "--monorepo", str(root)])
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.exit_code == 1, output
+    assert "parse error in" in output
+    assert "pyproject.toml" in output
+    assert "another prograph index is running" not in output
+
+
 def test_index_json_output(tmp_path: Path):
     _setup(tmp_path)
     runner.invoke(app, ["init", "--monorepo", str(tmp_path)])

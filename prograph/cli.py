@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json as _json
+import re
 import sys
 from pathlib import Path
 
@@ -139,6 +140,16 @@ def _read_tracked_or_exit(paths: PrographPaths) -> list[str] | None:
         raise typer.Exit(code=1) from exc
 
 
+# Text of `PrographError::Lock` in prograph-core/src/errors.rs. Other errors
+# name paths, which may contain "lock" (`/tmp/blocks/...`), so only this exact
+# shape means another index holds the lock.
+_INDEX_LOCK_ERROR = re.compile(r"index lock at .+ is held by another process", re.DOTALL)
+
+
+def _is_index_lock_error(exc: Exception) -> bool:
+    return isinstance(exc, RuntimeError) and _INDEX_LOCK_ERROR.fullmatch(str(exc)) is not None
+
+
 def _compute_audit(root: Path, tracked: list[str]) -> dict[str, object]:
     """Full-scan audit vs the allowlist: untracked candidates + missing names.
 
@@ -270,11 +281,12 @@ def index(
     try:
         raw = _core.index_monorepo(str(root), str(paths.db_path), tracked)
     except Exception as exc:  # PrographError surfaces as PyRuntimeError / PyIOError / PyValueError
-        message = str(exc).lower()
-        if "lock" in message:
-            err_console.print(f"[red]error:[/red] another prograph index is running ({exc})")
+        if _is_index_lock_error(exc):
+            err_console.print(
+                f"[red]error:[/red] another prograph index is running ({escape(str(exc))})"
+            )
         else:
-            err_console.print(f"[red]error:[/red] {exc}")
+            err_console.print(f"[red]error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     summary = IndexSummary.from_core(raw)
