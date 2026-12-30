@@ -153,6 +153,24 @@ def test_rust_target_dependency_gives_one_edge(
     assert _edges(monorepo) == expected
 
 
+def test_python_include_group_gives_one_edge(tmp_path: Path):
+    monorepo = tmp_path / "monorepo"
+    (monorepo / "app").mkdir(parents=True)
+    (monorepo / "lib").mkdir()
+    (monorepo / "lib" / "pyproject.toml").write_text('[project]\nname = "lib"\nversion = "0.1"\n')
+    (monorepo / "app" / "pyproject.toml").write_text(
+        '[project]\nname = "app"\nversion = "0.1"\n\n'
+        "[dependency-groups]\n"
+        'test = ["lib"]\n'
+        'dev = ["ruff", {include-group = "test"}]\n'
+    )
+
+    runner.invoke(app, ["init", "--monorepo", str(monorepo)])
+    _run(["index", "--monorepo", str(monorepo)])
+
+    assert _edges(monorepo) == [("app", "lib", "lib")]
+
+
 def test_multilang_dependency_groups_edge(fresh_multilang_fixture: Path):
     runner.invoke(app, ["init", "--monorepo", str(fresh_multilang_fixture)])
     _run(["index", "--monorepo", str(fresh_multilang_fixture)])
