@@ -16,7 +16,7 @@ def read_auto_export(config_path: Path) -> bool:
         return False
     try:
         data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return False
     output = data.get("output")
     if not isinstance(output, dict):
@@ -27,14 +27,15 @@ def read_auto_export(config_path: Path) -> bool:
 def read_export_root(config_path: Path) -> str | None:
     """Return `[output] export_root` from `.prograph/config.toml`, or None.
 
-    Tolerant of a missing file, missing section/key, malformed TOML, or a
-    non-string value — all yield None so callers fall back to the default.
+    Tolerant of a missing file, missing section/key, malformed TOML, a file
+    that is not UTF-8, or a non-string value — all yield None so callers fall
+    back to the default.
     """
     if not config_path.is_file():
         return None
     try:
         data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     output = data.get("output")
     if not isinstance(output, dict):
@@ -56,15 +57,15 @@ def read_tracked_projects(prograph_dir: Path) -> list[str] | None:
     """Return the tracked-projects allowlist from `.prograph/tracked.toml`.
 
     Missing file, missing `projects` key, or an empty list -> None (track
-    everything — legacy behaviour). Malformed TOML or a non-list /
-    non-string-list `projects` -> TrackedConfigError.
+    everything — legacy behaviour). Malformed TOML, a file that is
+    not UTF-8, or a non-list / non-string-list `projects` -> TrackedConfigError.
     """
     path = prograph_dir / "tracked.toml"
     if not path.is_file():
         return None
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise TrackedConfigError(f"cannot parse {path}: {exc}") from exc
     projects = data.get("projects")
     if projects is None or projects == []:
@@ -77,15 +78,15 @@ def read_tracked_projects(prograph_dir: Path) -> list[str] | None:
 def read_intended_path(pyproject_path: Path) -> str | None:
     """Return `[tool.prograph] intended` from a project's pyproject.toml, or None.
 
-    Tolerant of a missing file, missing section/key, malformed TOML, or a
-    non-string value — all yield None so callers fall back to the default
-    manifest path (`spec/intended-graph.yaml`, spec D1).
+    Tolerant of a missing file, missing section/key, malformed TOML, a file
+    that is not UTF-8, or a non-string value — all yield None so callers fall
+    back to the default manifest path (`spec/intended-graph.yaml`, spec D1).
     """
     if not pyproject_path.is_file():
         return None
     try:
         data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     tool = data.get("tool")
     if not isinstance(tool, dict):

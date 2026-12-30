@@ -1,5 +1,6 @@
 """Tests for prograph.config — reading .prograph/config.toml settings."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from prograph.config import (
     TrackedConfigError,
     read_auto_export,
     read_export_root,
+    read_intended_path,
     read_tracked_projects,
 )
 
@@ -90,6 +92,41 @@ def test_read_tracked_non_string_items_raise(tmp_path: Path) -> None:
     (tmp_path / "tracked.toml").write_text("projects = [1, 2]\n")
     with pytest.raises(TrackedConfigError):
         read_tracked_projects(tmp_path)
+
+
+def test_read_tracked_not_utf8_raises_naming_file(tmp_path: Path) -> None:
+    path = tmp_path / "tracked.toml"
+    path.write_bytes(b'projects = ["caf\xe9"]\n')
+    with pytest.raises(TrackedConfigError, match=re.escape(str(path))):
+        read_tracked_projects(tmp_path)
+
+
+def test_read_auto_export_not_utf8_is_false(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_bytes(b"# caf\xe9\n[output]\nauto_export = true\n")
+    assert read_auto_export(cfg) is False
+
+
+def test_read_export_root_not_utf8_is_none(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_bytes(b'# caf\xe9\n[output]\nexport_root = "out"\n')
+    assert read_export_root(cfg) is None
+
+
+def test_read_intended_path_not_utf8_is_none(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_bytes(b'# caf\xe9\n[tool.prograph]\nintended = "x.yaml"\n')
+    assert read_intended_path(pyproject) is None
+
+
+def test_read_intended_path_broken_toml_is_none(tmp_path: Path) -> None:
+    pyproject = _write(tmp_path / "pyproject.toml", "[tool.prograph\nintended = oops")
+    assert read_intended_path(pyproject) is None
+
+
+def test_read_auto_export_broken_toml_is_false(tmp_path: Path) -> None:
+    cfg = _write(tmp_path / "config.toml", "[output\nauto_export = true")
+    assert read_auto_export(cfg) is False
 
 
 def test_paths_tracked_path() -> None:
