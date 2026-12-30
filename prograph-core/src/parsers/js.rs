@@ -20,6 +20,8 @@ struct PackageJson {
     dev_dependencies: std::collections::BTreeMap<String, String>,
     #[serde(default, rename = "peerDependencies")]
     peer_dependencies: std::collections::BTreeMap<String, String>,
+    #[serde(default, rename = "optionalDependencies")]
+    optional_dependencies: std::collections::BTreeMap<String, String>,
 }
 
 pub fn parse(project_root: &Path) -> Result<ParserOutput> {
@@ -67,24 +69,25 @@ pub fn parse(project_root: &Path) -> Result<ParserOutput> {
         }
     };
 
+    // A package may be listed in more than one section (npm allows one in both
+    // `dependencies` and `optionalDependencies`); keep only its first entry so
+    // the graph gets one edge per pair of projects.
     let mut declared_deps: Vec<DepRequirement> = Vec::new();
-    for (name, version) in &pkg.dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: Some(version.clone()),
-        });
-    }
-    for (name, version) in &pkg.dev_dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: Some(version.clone()),
-        });
-    }
-    for (name, version) in &pkg.peer_dependencies {
-        declared_deps.push(DepRequirement {
-            name: name.clone(),
-            version_req: Some(version.clone()),
-        });
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for section in [
+        &pkg.dependencies,
+        &pkg.dev_dependencies,
+        &pkg.peer_dependencies,
+        &pkg.optional_dependencies,
+    ] {
+        for (name, version) in section {
+            if seen.insert(name.as_str()) {
+                declared_deps.push(DepRequirement {
+                    name: name.clone(),
+                    version_req: Some(version.clone()),
+                });
+            }
+        }
     }
 
     let (modules, module_warnings) = scan_js_modules(project_root);
@@ -323,6 +326,48 @@ mod tests {
             .find(|d| d.name == "host-app")
             .unwrap();
         assert_eq!(host_dep.version_req.as_deref(), Some("^2.0"));
+    }
+
+    #[test]
+    fn parses_optional_dependencies() {
+        let dir = write_package_json(
+            r#"{
+  "name": "b",
+  "optionalDependencies": {
+    "a": "1.0.0"
+  }
+}"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let a_dep = manifest
+            .declared_deps
+            .iter()
+            .find(|d| d.name == "a")
+            .unwrap();
+        assert_eq!(a_dep.version_req.as_deref(), Some("1.0.0"));
+    }
+
+    #[test]
+    fn dep_in_dependencies_and_optional_dependencies_is_declared_once() {
+        let dir = write_package_json(
+            r#"{
+  "name": "b",
+  "dependencies": {
+    "a": "^1.0.0"
+  },
+  "optionalDependencies": {
+    "a": "1.0.0"
+  }
+}"#,
+        );
+        let manifest = parse(dir.path()).unwrap().manifest.unwrap();
+        let a_deps: Vec<_> = manifest
+            .declared_deps
+            .iter()
+            .filter(|d| d.name == "a")
+            .collect();
+        assert_eq!(a_deps.len(), 1);
+        assert_eq!(a_deps[0].version_req.as_deref(), Some("^1.0.0"));
     }
 
     #[test]

@@ -90,6 +90,29 @@ def test_multilang_js_edge(fresh_multilang_fixture: Path):
     assert ("js_consumer", "js_publisher", "js-publisher") in rows
 
 
+@pytest.mark.parametrize(
+    "b_deps",
+    [
+        {"optionalDependencies": {"a": "1.0.0"}},
+        {"dependencies": {"a": "1.0.0"}, "optionalDependencies": {"a": "1.0.0"}},
+    ],
+    ids=["optional-only", "dependencies-and-optional"],
+)
+def test_js_optional_dependency_gives_one_edge(tmp_path: Path, b_deps: dict):
+    monorepo = tmp_path / "monorepo"
+    (monorepo / "a").mkdir(parents=True)
+    (monorepo / "b").mkdir()
+    (monorepo / "a" / "package.json").write_text(json.dumps({"name": "a", "version": "1.0.0"}))
+    (monorepo / "b" / "package.json").write_text(
+        json.dumps({"name": "b", "version": "0.1.0", **b_deps})
+    )
+
+    runner.invoke(app, ["init", "--monorepo", str(monorepo)])
+    _run(["index", "--monorepo", str(monorepo)])
+
+    assert _edges(monorepo) == [("b", "a", "a")]
+
+
 def test_multilang_dependency_groups_edge(fresh_multilang_fixture: Path):
     runner.invoke(app, ["init", "--monorepo", str(fresh_multilang_fixture)])
     _run(["index", "--monorepo", str(fresh_multilang_fixture)])
